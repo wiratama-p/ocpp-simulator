@@ -1,0 +1,90 @@
+version: '3.8'
+
+services:
+  # PostgreSQL with TimescaleDB
+  postgres:
+    image: timescale/timescaledb:latest-pg17
+    container_name: ocpp_postgres
+    environment:
+      POSTGRES_DB: ocpp_db
+      POSTGRES_USER: ocpp_user
+      POSTGRES_PASSWORD: ocpp_password
+      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=timescaledb"
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-db.sh:/docker-entrypoint-initdb.d/init-db.sh
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ocpp_user -d ocpp_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - ocpp_network
+    restart: unless-stopped
+
+  # OCPP Server
+  ocpp-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ocpp_server
+    environment:
+      NODE_ENV: production
+      PORT: 8080
+      HOST: 0.0.0.0
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ocpp_db
+      DB_USER: ocpp_user
+      DB_PASSWORD: ocpp_password
+      DB_POOL_MIN: 2
+      DB_POOL_MAX: 10
+      LOG_LEVEL: info
+      WS_HEARTBEAT_INTERVAL: 60000
+      WS_CONNECTION_TIMEOUT: 300000
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - ocpp_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:8080/health', (r) => {process.exit(r.statusCode === 200 ? 0 : 1)})"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Database migration service (runs once and exits)
+  db-migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ocpp_db_migrate
+    environment:
+      NODE_ENV: production
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ocpp_db
+      DB_USER: ocpp_user
+      DB_PASSWORD: ocpp_password
+    command: ["node", "dist/database/migrate.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - ocpp_network
+    restart: "no"
+
+volumes:
+  postgres_data:
+    driver: local
+
+networks:
+  ocpp_network:
+    driver: bridge
+
